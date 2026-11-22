@@ -86,6 +86,83 @@ const FeedbackBanner = ({ feedback, onDismiss }) => {
 };
 
 
+// Input kuantitas di keranjang: selain tombol +/-, jumlah bisa diketik
+// langsung lewat keyboard. Nilai baru dikirim ke server saat Enter, blur,
+// atau tombol panah atas/bawah, sehingga tidak ada request per ketukan.
+const QtyInput = ({ quantity, itemName, onCommit }) => {
+  const [draft, setDraft] = useState(String(quantity));
+  // Nilai terakhir yang sudah tersimpan di server, dipakai untuk mendeteksi
+  // perubahan dari luar (mis. tombol +/-) tanpa memakai useEffect.
+  const [syncedQuantity, setSyncedQuantity] = useState(quantity);
+
+  // Pola "adjusting state during render": draft selalu mengikuti nilai server.
+  if (quantity !== syncedQuantity) {
+    setSyncedQuantity(quantity);
+    setDraft(String(quantity));
+  }
+
+  const commit = (rawValue) => {
+    const parsed = Number.parseInt(rawValue, 10);
+
+    // Kosong, bukan angka, atau < 1 -> kembalikan ke nilai yang tersimpan.
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      setDraft(String(quantity));
+      return;
+    }
+
+    setDraft(String(parsed));
+    if (parsed === quantity) return;
+
+    // Bila server menolak (mis. stok kurang), tampilkan kembali jumlah tersimpan
+    // supaya angka di input tidak berbeda dengan isi keranjang.
+    Promise.resolve(onCommit(parsed)).then((berhasil) => {
+      if (berhasil === false) setDraft(String(quantity));
+    });
+  };
+
+  return (
+    <input
+      className="qty-input"
+      type="text"
+      inputMode="numeric"
+      autoComplete="off"
+      aria-label={`Kuantitas ${itemName}`}
+      title="Ketik jumlah lalu tekan Enter, atau pakai tombol panah atas/bawah"
+      value={draft}
+      onChange={(event) => {
+        // Hanya angka yang diterima; karakter lain diabaikan.
+        setDraft(event.target.value.replace(/\D/g, "").slice(0, 5));
+      }}
+      onBlur={(event) => commit(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          // Langsung kirim; fokus tetap di input agar bisa lanjut mengedit.
+          event.preventDefault();
+          commit(event.currentTarget.value);
+          return;
+        }
+
+        if (event.key === "Escape") {
+          // Batalkan ketikan dan kembalikan ke jumlah yang tersimpan.
+          setDraft(String(quantity));
+          return;
+        }
+
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          commit(String(quantity + 1));
+          return;
+        }
+
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          if (quantity > 1) commit(String(quantity - 1));
+        }
+      }}
+    />
+  );
+};
+
 function App() {
   // Katalog produk bersumber dari GET /api/products (bukan data hardcoded).
   const [products, setProducts] = useState([]);
@@ -203,13 +280,12 @@ function App() {
     }
   };
 
-  const updateQty = async (itemId, delta) => {
-    if (isBusy || !cartState.transactionId) return;
+  // Satu jalur untuk semua perubahan kuantitas agar status busy dan pesan
+  // error selalu seragam, baik dari tombol +/- maupun dari input keyboard.
+  // Mengembalikan true bila berhasil, false bila ditolak/gagal.
+  const commitQty = async (itemId, nextQty) => {
+    if (isBusy || !cartState.transactionId) return false;
 
-    const item = cart.find((entry) => entry.id === itemId);
-    if (!item) return;
-
-    const nextQty = item.qty + delta;
     setIsBusy(true);
     setFeedback(null);
 
@@ -220,11 +296,30 @@ function App() {
           ? await removeItem(cartState.transactionId, itemId)
           : await updateItemQty(cartState.transactionId, itemId, nextQty);
       applyCartResponse(data);
+      return true;
     } catch (error) {
       setFeedback({ type: "error", message: error.message });
+      return false;
     } finally {
       setIsBusy(false);
     }
+  };
+
+  // Tombol +/- bekerja dengan selisih terhadap jumlah yang tersimpan.
+  const updateQty = (itemId, delta) => {
+    const item = cart.find((entry) => entry.id === itemId);
+    if (!item) return;
+
+    return commitQty(itemId, item.qty + delta);
+  };
+
+  // Input keyboard mengirim jumlah absolut, bukan selisih.
+  const setItemQty = (itemId, quantity) => {
+    const item = cart.find((entry) => entry.id === itemId);
+    if (!item) return false;
+    if (quantity === item.qty) return true;
+
+    return commitQty(itemId, quantity);
   };
 
   // Masuk ke form pembayaran tunai. Draft dipastikan ada dan total diambil
@@ -467,14 +562,20 @@ function App() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => updateQty(item.id, -1)}
+                              aria-label={`Kurangi kuantitas ${item.name}`}
                             >
                               -
                             </button>
-                            <span>{item.qty}</span>
+                            <QtyInput
+                              quantity={item.qty}
+                              itemName={item.name}
+                              onCommit={(quantity) => setItemQty(item.id, quantity)}
+                            />
                             <button
                               type="button"
                               disabled={isBusy}
                               onClick={() => updateQty(item.id, 1)}
+                              aria-label={`Tambah kuantitas ${item.name}`}
                             >
                               +
                             </button>
