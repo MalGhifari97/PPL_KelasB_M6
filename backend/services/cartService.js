@@ -1,6 +1,8 @@
 const pool = require('../config/db');
 const CartItem = require('../models/CartItem');
 const Product = require('../models/Product');
+const Payment = require('../models/Payment');
+const Transaction = require('../models/Transaction');
 const { randomBytes } = require('crypto');
 const { createServiceError, withTransaction } = require('../utils/dbTransaction');
 
@@ -53,12 +55,23 @@ async function recalculateTotals(client, transactionId) {
 }
 
 async function getCart(client, transactionId) {
+  // Pembayaran terbaru ikut diambil agar metode bayar tampil pada detail transaksi.
   const { rows: transactionRows } = await client.query(
-    `SELECT id, transaction_number, cashier_name, order_type, table_number,
-            payment_timing, payment_status, subtotal, discount_amount, total,
-            created_at, paid_at
-     FROM transactions
-     WHERE id = $1`,
+    `SELECT t.id, t.transaction_number, t.cashier_name, t.order_type, t.table_number,
+            t.payment_timing, t.payment_status, t.subtotal, t.discount_amount, t.total,
+            t.created_at, t.paid_at,
+            pay.id AS payment_id, pay.method AS payment_method,
+            pay.amount_received, pay.change_amount,
+            pay.confirmed_at AS payment_confirmed_at, pay.reference_number
+     FROM transactions t
+     LEFT JOIN LATERAL (
+       SELECT id, method, amount_received, change_amount, confirmed_at, reference_number
+       FROM payments
+       WHERE transaction_id = t.id
+       ORDER BY confirmed_at DESC, id DESC
+       LIMIT 1
+     ) pay ON TRUE
+     WHERE t.id = $1`,
     [transactionId]
   );
 
@@ -102,22 +115,29 @@ async function getCart(client, transactionId) {
     });
   });
 
-  const transaction = transactionRows[0];
+  const row = transactionRows[0];
+
+  const payment = row.payment_id
+    ? new Payment({
+        id: row.payment_id,
+        transaction_id: row.id,
+        method: row.payment_method,
+        amount_received: row.amount_received,
+        change_amount: row.change_amount,
+        confirmed_at: row.payment_confirmed_at,
+        reference_number: row.reference_number
+      })
+    : null;
+
+  const transaction = new Transaction({
+    ...row,
+    payment_method: payment ? payment.method : null
+  });
 
   return {
-    id: transaction.id,
-    transaction_number: transaction.transaction_number,
-    cashier_name: transaction.cashier_name,
-    order_type: transaction.order_type,
-    table_number: transaction.table_number,
-    payment_timing: transaction.payment_timing,
-    payment_status: transaction.payment_status,
-    subtotal: toNumber(transaction.subtotal),
-    discount_amount: toNumber(transaction.discount_amount),
-    total: toNumber(transaction.total),
-    created_at: toIsoString(transaction.created_at),
-    paid_at: toIsoString(transaction.paid_at),
-    items
+    ...transaction.toJSON(),
+    items,
+    payment: payment ? payment.toJSON() : null
   };
 }
 

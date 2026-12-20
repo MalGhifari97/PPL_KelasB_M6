@@ -156,6 +156,88 @@ async function main() {
     );
     check('view v_transaction_summary total_received = 100000', Number(rows[0]?.total_received) === 100000);
     check('view v_transaction_summary payment_status = paid', rows[0]?.payment_status === 'paid');
+
+    console.log('\n[M6-US3 AC-01] Pembayaran non-tunai QRIS');
+    const draft4 = await api('POST', '/api/transactions', { cashier_name: 'Kasir Uji E2E' });
+    const trx4 = draft4.body?.data?.id;
+    createdTransactionIds.push(trx4);
+    await api('POST', `/api/transactions/${trx4}/items`, { product_id: beras.id });
+    const cart4 = await api('POST', `/api/transactions/${trx4}/items`, { product_id: gula.id });
+    check('total transaksi non-tunai 85000', cart4.body?.data?.total === 85000);
+    check('transaksi belum punya data pembayaran', cart4.body?.data?.payment === null);
+
+    const payQris = await api('POST', '/api/transactions/pay/non-cash', {
+      transaction_id: trx4,
+      method: 'qris'
+    });
+    check('status 200', payQris.status === 200, JSON.stringify(payQris.body));
+    check('metode tercatat qris', payQris.body?.data?.payment?.method === 'qris');
+    check('amount_received sama dengan total 85000', payQris.body?.data?.payment?.amount_received === 85000);
+    check('change_amount 0', payQris.body?.data?.payment?.change_amount === 0);
+    check('is_non_cash true', payQris.body?.data?.payment?.is_non_cash === true);
+    check('status transaksi menjadi paid', payQris.body?.data?.transaction?.payment_status === 'paid');
+    check('payment_method transaksi qris', payQris.body?.data?.transaction?.payment_method === 'qris');
+    check('paid_at terisi', Boolean(payQris.body?.data?.transaction?.paid_at));
+    check('reference_number terisi', Boolean(payQris.body?.data?.payment?.reference_number));
+
+    const detailQris = await api('GET', `/api/transactions/${trx4}`);
+    check('detail transaksi menampilkan payment_method qris', detailQris.body?.data?.payment_method === 'qris');
+    check('detail transaksi memuat objek payment qris', detailQris.body?.data?.payment?.method === 'qris');
+
+    const payQrisAgain = await api('POST', '/api/transactions/pay/non-cash', {
+      transaction_id: trx4,
+      method: 'qris'
+    });
+    check('pembayaran non-tunai ganda ditolak 409', payQrisAgain.status === 409, JSON.stringify(payQrisAgain.body));
+
+    console.log('\n[M6-US3 AC-01] Pembayaran non-tunai transfer + reference_number');
+    const draft5 = await api('POST', '/api/transactions', { cashier_name: 'Kasir Uji E2E' });
+    const trx5 = draft5.body?.data?.id;
+    createdTransactionIds.push(trx5);
+    await api('POST', `/api/transactions/${trx5}/items`, { product_id: beras.id });
+    const payTransfer = await api('POST', '/api/transactions/pay/non-cash', {
+      transaction_id: trx5,
+      method: 'transfer',
+      reference_number: 'TRF-E2E-001'
+    });
+    check('metode tercatat transfer', payTransfer.body?.data?.payment?.method === 'transfer');
+    check('reference_number tersimpan', payTransfer.body?.data?.payment?.reference_number === 'TRF-E2E-001');
+    check('status transaksi transfer paid', payTransfer.body?.data?.transaction?.payment_status === 'paid');
+
+    console.log('\n[M6-US3 AC-02] Pembayaran non-tunai gagal / tidak terkonfirmasi');
+    const draft6 = await api('POST', '/api/transactions', { cashier_name: 'Kasir Uji E2E' });
+    const trx6 = draft6.body?.data?.id;
+    createdTransactionIds.push(trx6);
+    await api('POST', `/api/transactions/${trx6}/items`, { product_id: beras.id });
+    await api('POST', `/api/transactions/${trx6}/items`, { product_id: gula.id });
+
+    const nonCashGagal = await api('POST', '/api/transactions/pay/non-cash', {
+      transaction_id: trx6,
+      method: 'qris',
+      confirmed: false
+    });
+    check('pembayaran belum terkonfirmasi ditolak 409', nonCashGagal.status === 409, JSON.stringify(nonCashGagal.body));
+
+    const cart6 = await api('GET', `/api/transactions/${trx6}`);
+    check('status transaksi tetap unpaid', cart6.body?.data?.payment_status === 'unpaid');
+    check('keranjang tetap utuh (2 item)', cart6.body?.data?.items?.length === 2);
+    check('total keranjang tidak berubah', cart6.body?.data?.total === 85000);
+    check('belum ada data pembayaran', cart6.body?.data?.payment === null);
+    check('payment_method masih null', cart6.body?.data?.payment_method === null);
+
+    const metodeSalah = await api('POST', '/api/transactions/pay/non-cash', {
+      transaction_id: trx6,
+      method: 'cash'
+    });
+    check('metode cash ditolak di endpoint non-tunai (400)', metodeSalah.status === 400, JSON.stringify(metodeSalah.body));
+
+    const beralihKeTunai = await api('POST', '/api/transactions/pay/cash', {
+      transaction_id: trx6,
+      cash_received: 100000
+    });
+    check('kasir dapat beralih ke tunai tanpa kehilangan data', beralihKeTunai.status === 200, JSON.stringify(beralihKeTunai.body));
+    check('kembalian tunai 15000 setelah gagal non-tunai', beralihKeTunai.body?.data?.payment?.change_amount === 15000);
+    check('metode akhir cash', beralihKeTunai.body?.data?.payment?.method === 'cash');
   } finally {
     if (String(process.env.E2E_CLEANUP).toLowerCase() === 'true' && createdTransactionIds.length) {
       await pool.query('DELETE FROM transactions WHERE id = ANY($1::bigint[])', [createdTransactionIds]);

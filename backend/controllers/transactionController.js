@@ -5,7 +5,7 @@ const {
   updateQty,
   removeItem
 } = require('../services/cartService');
-const { payCash } = require('../services/paymentService');
+const { payCash, payNonCash } = require('../services/paymentService');
 
 function isPositiveId(value) {
   return /^[1-9]\d*$/.test(String(value));
@@ -169,5 +169,43 @@ exports.processCashPayment = async (req, res) => {
     () => payCash(Number(transactionId), amount),
     200,
     'Gagal memproses pembayaran'
+  );
+};
+
+// M6-US3: pembayaran non-tunai (QRIS/transfer/debit).
+exports.processNonCashPayment = async (req, res) => {
+  const {
+    transaction_id: transactionId,
+    method,
+    confirmed = true,
+    reference_number: referenceNumber = null
+  } = req.body || {};
+
+  if (!isPositiveId(transactionId)) {
+    return res.status(400).json({
+      success: false,
+      message: 'transaction_id harus berupa ID positif',
+      data: null
+    });
+  }
+
+  if (typeof method !== 'string' || method.trim().length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'method harus berupa teks dan tidak boleh kosong',
+      data: null
+    });
+  }
+
+  return sendCartResponse(
+    res,
+    'Pembayaran non-tunai berhasil',
+    () =>
+      payNonCash(Number(transactionId), method, {
+        confirmed,
+        reference_number: referenceNumber
+      }),
+    200,
+    'Gagal memproses pembayaran non-tunai'
   );
 };

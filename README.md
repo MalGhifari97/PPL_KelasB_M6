@@ -108,6 +108,30 @@ Response:
 }
 ```
 
+### M6-US3 - Pembayaran non-tunai (QRIS/transfer)
+
+| Method | Path | Keterangan |
+|---|---|---|
+| POST | `/api/transactions/pay/non-cash` | Konfirmasi pembayaran non-tunai, set `paid` |
+
+Service yang dipanggil: `payNonCash(transactionId, metode, options)` pada
+`backend/services/paymentService.js` (Task 29 / SCRUM-89). Metode yang diterima:
+`qris`, `debit`, `transfer` (selaras CHECK constraint `payments.method`).
+
+Body:
+
+```json
+{ "transaction_id": 12, "method": "qris", "confirmed": true, "reference_number": "TRF-001" }
+```
+
+- `confirmed` default `true`. Bila `false` (pembayaran gagal/belum terkonfirmasi) server
+  membalas `409` tanpa mengubah transaksi maupun keranjang (AC-02).
+- `reference_number` opsional (maks 100 karakter); bila kosong server membuat
+  `PAY-<timestamp>-<hex>`.
+- `amount_received` diisi sebesar `total` transaksi dan `change_amount` = 0.
+- `GET /api/transactions/:id` kini memuat `payment_method` dan objek `payment`
+  (metode bayar tampil pada detail transaksi).
+
 ### Kode status
 
 | Kode | Kondisi |
@@ -116,7 +140,7 @@ Response:
 | 201 | Draft transaksi dibuat |
 | 400 | Input tidak valid / stok kurang / uang kurang dari total |
 | 404 | Produk atau transaksi tidak ditemukan |
-| 409 | Transaksi sudah lunas, dibatalkan, atau keranjang sudah dibayar |
+| 409 | Transaksi sudah lunas, dibatalkan, keranjang sudah dibayar, atau pembayaran non-tunai belum terkonfirmasi |
 
 ## Pemetaan Acceptance Criteria
 
@@ -127,6 +151,8 @@ Response:
 | US1 AC-03 | `GET /api/products` mengembalikan 404 `"Produk tidak ditemukan"` |
 | US2 AC-01 | Total 85.000 dibayar 100.000 → `change_amount` 15.000, status `paid` |
 | US2 AC-02 | Total 85.000 dibayar 85.000 → `change_amount` 0, status `paid` |
+| US3 AC-01 | `POST /pay/non-cash` mencatat `method` (qris/debit/transfer), set `paid`, dan `GET /:id` menampilkan `payment_method` serta objek `payment` |
+| US3 AC-02 | `confirmed: false` → 409 tanpa perubahan DB; keranjang utuh dan kasir tetap bisa bayar tunai |
 
 ## Pengujian
 
